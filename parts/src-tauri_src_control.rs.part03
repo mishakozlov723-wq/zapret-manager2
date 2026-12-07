@@ -1,0 +1,29 @@
+ let (ws_opts,ws_profile)=if v2 {youtube_ws(&lua)} else {(String::new(),String::new())};
+ let game=if gt!="12" {gt} else {gu};
+ let args=raw.replace("%BIN%",&bin).replace("%LISTS%",&lists).replace("%LUA%",&lua).replace("%GameFilterTCP%",gt).replace("%GameFilterUDP%",gu).replace("%GameFilter%",game).replace("%YoutubeWSOptions%",&ws_opts).replace("%YoutubeWSProfile%",&ws_profile);
+ if args.contains('%'){return Err("Эта стратегия использует неподдерживаемые настройки".into())}
+ // As in the official service.bat: winws2 must work from bin, where blobs.lua looks for its .bin files.
+ Ok(if v2 {format!("--chdir {args}")} else {args})
+}
+fn strategy_arguments(data:&[u8],root:&str,name:&str,dest:&Path)->Result<String,String>{
+ let mut z=zip::ZipArchive::new(Cursor::new(data)).map_err(|e|e.to_string())?;let mut f=z.by_name(&format!("{root}/{name}")).map_err(|_|"Стратегия не найдена")?;
+ if f.size()>100_000{return Err("Стратегия слишком велика".into())}let mut s=String::new();f.read_to_string(&mut s).map_err(|e|e.to_string())?;
+ let (gt,gu)=super::settings::game_ports(&super::settings::load());
+ command_from_script(&s,&dest.to_string_lossy(),gt,gu)
+}
+#[tauri::command]
+pub async fn strategies()->Result<StrategyList,String>{tauri::async_runtime::spawn_blocking(||{let (_,tag,data)=load_archive()?;let (_,names)=archive_scripts(&data)?;Ok(StrategyList{version:tag,strategies:names})}).await.map_err(|e|e.to_string())?}
+#[cfg(windows)]
+fn official_hash(zip:&Path,tag:&str,data:&[u8])->Result<String,String>{
+ // The SHA-256 saved at download time (checked against GitHub back then): connecting needs no network at all.
+ let actual=format!("{:x}",Sha256::digest(data));
+ let mark=zip.with_file_name("release.sha256");
+ if let Ok(saved)=fs::read_to_string(&mark){
+  if saved.trim().eq_ignore_ascii_case(&actual){return Ok(actual)}
+  return Err("Скачанный архив Zapret повреждён. Скачайте его заново на главной.".into());
+ }
+ // Downloaded by an older app version: check once on the normal release page (no API limit), then remember.
+ let agent=super::https_agent(Duration::from_secs(20))?;
+ let page=format!("https://github.com/Flowseal/zapret-discord-youtube/releases/expanded_assets/{tag}");
+ let html=super::net::get_text(&agent,&page).map_err(|e|format!("Не удалось проверить архив на GitHub: {}",e.message))?;
+ let href=format!("/releases/download/{tag}/zapret-discord-youtube-{tag}.zip\"");

@@ -1,0 +1,39 @@
+$ErrorActionPreference = 'Stop'
+$env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"
+try {
+  $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PAYLOAD__')) | ConvertFrom-Json
+  $serviceName = 'ZapretManagerWinws'
+  $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ZapretManagerWinws'
+  $defaultBase = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Zapret Manager\versions'
+  $base = $defaultBase
+  # Zapret 2.x ships bin\winws2.exe (zapret2 core), 1.x shipped bin\winws.exe.
+  function Get-Winws([string]$dir) {
+    foreach ($n in @('winws2.exe','winws.exe')) { $f = Join-Path $dir ('bin\' + $n); if (Test-Path -LiteralPath $f) { return $f } }
+    return $null
+  }
+  $winwsFilter = "Name='winws.exe' OR Name='winws2.exe'"
+  if ($p.base) {
+    # Custom folder from settings: local drive path, always ends with our own ZapretManager subfolder.
+    if ($p.base -notmatch '^[a-zA-Z]:\\[^"%<>|?*]*\\ZapretManager$' -or $p.base -match '\\\.\.?(\\|$)') { exit 13 }
+    $base = $p.base
+  }
+  $existing = Get-CimInstance Win32_Service -Filter "Name='ZapretManagerWinws'"
+  if ($existing) {
+    $props = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+    # The install folder may have been changed since the service was created, so check ownership and the winws binary only.
+    if ($props.ZapretManagerOwner -ne 'RetockerZapretManager' -or $props.ImagePath -notmatch '(?i)^"[a-z]:\\[^"]+\\bin\\winws2?\.exe"') { exit 12 }
+  }
+  if ($p.action -eq 'connect' -or $p.action -eq 'autopick') {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ZapretServiceNative {
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenSCManager(string machine, string database, uint access);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenService(IntPtr manager, string name, uint access);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ChangeServiceConfig(IntPtr service, uint type, uint start, uint error, string path, string group, IntPtr tag, string deps, string account, string password, string display);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool CloseServiceHandle(IntPtr handle);
+  public static void Change(string name, string path, uint start) {
+    IntPtr m = OpenSCManager(null, null, 1);
+    if (m == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    try {
+      IntPtr s = OpenService(m, name, 2);

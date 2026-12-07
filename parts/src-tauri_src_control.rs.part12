@@ -1,0 +1,16 @@
+  powershell("$s=Get-CimInstance Win32_Service -Filter \"Name='ZapretManagerWinws'\"; $p=Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\ZapretManagerWinws'; if ($s.State -ne 'Stopped' -or $p.Start -ne 3) {exit 1}",false).expect("stopped and manual");
+ }
+}
+
+#[cfg(all(test,windows))]
+mod stored_hash_tests {
+ use super::*;
+ #[test] fn connect_uses_saved_hash_without_network(){
+  let dir=std::env::temp_dir().join(format!("zm-hash-{}",std::process::id()));let _=fs::remove_dir_all(&dir);fs::create_dir_all(&dir).unwrap();
+  let zip=dir.join("release.zip");fs::write(&zip,b"zip").unwrap();
+  let sha=format!("{:x}",Sha256::digest(b"zip"));fs::write(dir.join("release.sha256"),&sha).unwrap();
+  assert_eq!(official_hash(&zip,"0.0.0-test",b"zip").unwrap(),sha);
+  assert!(official_hash(&zip,"0.0.0-test",b"other").is_err());
+  let _=fs::remove_dir_all(&dir);
+ }
+}

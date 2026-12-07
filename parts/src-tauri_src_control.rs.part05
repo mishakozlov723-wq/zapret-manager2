@@ -1,0 +1,19 @@
+ Err(match result.status.code(){Some(10)=>"Старый Zapret ещё запущен или включён его автозапуск. Сначала отключи старую службу на главной.",Some(11)=>"Обнаружен другой работающий winws. Останови его вручную, затем повтори.",Some(12)=>"Найдена чужая служба с именем менеджера. Ничего не изменено.",Some(13)=>"Ошибка проверки официального архива или защищённой папки.",Some(14)=>"Служба не запустилась. Проверь, не мешают ли другие программы или антивирус.",Some(15)=>"Сначала выбери стратегию и подключи её.",Some(17)=>"Ни одна стратегия не открыла YouTube и Discord. Проверьте предупреждения на главной (DNS, VPN) или выберите стратегию вручную.",Some(16)=>"Антивирус удалил или заблокировал файлы Zapret (winws2.exe / winws.exe). Добавьте папку службы из Настроек в исключения антивируса и нажмите «Подключить» ещё раз.",Some(90)=>"Подтверждение администратора отменено или не получено.",_=>"Windows не смогла выполнить операцию. Проверь состояние службы."}.into())
+}
+#[cfg(windows)]
+fn run_action(action:&str,name:Option<String>)->Result<String,String>{
+ use base64::{engine::general_purpose::STANDARD,Engine as _};
+ let mut payload=serde_json::json!({"action":action});
+ let mut domains:Vec<String>=Vec::new();
+ if action=="auto_on"||action=="auto_off" {
+  // Not connected: only remember the choice, it is applied on the next connect (no admin prompt).
+  let (running,_)=service_state()?;
+  if !running {let mut s=super::settings::load();s.autostart=Some(action=="auto_on");super::settings::save(&s)?;return Ok("Готово".into())}
+ }
+ if action=="disconnect" {
+  // Remember the current autostart choice once (settings from older versions do not have it).
+  let mut s=super::settings::load();
+  if s.autostart.is_none(){if let Ok((_,auto))=service_state(){s.autostart=Some(auto);let _=super::settings::save(&s);}}
+ }
+ let mut extra=String::new();
+ if action=="connect"||action=="autopick" {

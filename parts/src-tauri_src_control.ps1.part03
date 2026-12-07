@@ -1,0 +1,34 @@
+      if ($img -and $img.StartsWith('"' + $version + '\', [StringComparison]::OrdinalIgnoreCase) -and (Get-Service -Name $serviceName).Status -ne 'Stopped') {
+        Stop-Service -Name $serviceName -Force; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))
+      }
+      try { Remove-Item -LiteralPath $version -Recurse -Force -ErrorAction Stop } catch { exit 16 }
+    }
+    if (-not (Test-Path $version)) {
+      New-Item -ItemType Directory -Path $version | Out-Null
+      $archive = Join-Path $version 'official.zip'
+      Copy-Item -LiteralPath $p.source -Destination $archive
+      $hasher=[Security.Cryptography.SHA256]::Create()
+      $stream=[IO.File]::OpenRead($archive)
+      try {$actual=([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','').ToLowerInvariant()} finally {$stream.Dispose();$hasher.Dispose()}
+      if ($actual -ne $p.sha) { exit 13 }
+      [Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null
+      try { [IO.Compression.ZipFile]::ExtractToDirectory($archive,$version) } catch { exit 16 }
+      $folder = Join-Path $version $p.root
+      if (-not (Get-Winws $folder) -or -not (Test-Path (Join-Path $folder 'service.bat'))) { exit 16 }
+      $lists=Join-Path $folder 'lists'
+      foreach ($entry in @(@('ipset-exclude-user.txt','203.0.113.113/32'),@('list-general-user.txt',"# Never leave this file empty`r`ndomain.example.abc"),@('list-exclude-user.txt','domain.example.abc'))) {
+        $file=Join-Path $lists $entry[0]; if (-not (Test-Path $file)) { [IO.File]::WriteAllText($file,$entry[1]+"`r`n") }
+      }
+      [IO.File]::WriteAllText($ready, $p.sha)
+    }
+    $folder=Join-Path $version $p.root
+    $exe=Get-Winws $folder
+    if (-not $exe) { exit 16 }
+    # Switching between winws.exe (1.x) and winws2.exe (2.x): release the WinDivert driver the old binary loaded.
+    function Reset-Divert {
+      if ($existing -and [string]$props.ImagePath -notlike ('*\' + (Split-Path $exe -Leaf) + '"*')) { try { & sc.exe stop WinDivert | Out-Null } catch {} }
+    }
+    # User's own sites go to list-general-user.txt (read by every general*.bat next to the stock list-general.txt).
+    # Rewritten on every connect, so a fresh release keeps its new stock list and gets the user's additions on top.
+    $userDomains = @($p.domains | Where-Object { $_ -match '^[a-z0-9-]+(\.[a-z0-9-]+)+$' })
+    $userText = if ($userDomains.Count) { ($userDomains -join "`r`n") } else { "# Never leave this file empty`r`ndomain.example.abc" }

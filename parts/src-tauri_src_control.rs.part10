@@ -1,0 +1,29 @@
+ const V1:&str="start \"zapret: %~n0\" /min \"%BIN%winws.exe\" --wf-tcp=80,443,%GameFilterTCP% --wf-udp=443,%GameFilterUDP% ^\n--filter-udp=443 --hostlist=\"%LISTS%list-general.txt\" --dpi-desync=fake --new ^\n--filter-tcp=80 --dpi-desync=fake\n\necho done\n";
+ #[test] fn parses_zapret2_script(){
+  let a=command_from_script(V2,"C:\\Z\\r","12","1024-65535").unwrap();
+  assert!(a.starts_with("--chdir --wf-tcp-out=80,443,12 --wf-udp-out=443,1024-65535 --wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"C:\\Z\\r\\lua\\wssize-compensate.lua\""),"{a}");
+  assert!(a.contains("--lua-init=@\"C:\\Z\\r\\lua\\blobs.lua\" --lua-init=@\"C:\\Z\\r\\lua\\zapret-lib.lua\" --template=h"),"{a}");
+  assert!(a.contains("--new --name=GooglevideoWS --filter-tcp=443"),"{a}");
+  assert!(a.contains("--hostlist=\"C:\\Z\\r\\lists\\list-general.txt\""),"{a}");
+  assert!(a.ends_with("--filter-udp=1024-65535 --lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all"),"{a}");
+  assert!(!a.contains('%') && !a.contains('^'),"{a}");
+ }
+ #[test] fn parses_zapret1_script(){
+  let a=command_from_script(V1,"C:\\Z\\r","12","12").unwrap();
+  assert_eq!(a,"--wf-tcp=80,443,12 --wf-udp=443,12 --filter-udp=443 --hostlist=\"C:\\Z\\r\\lists\\list-general.txt\" --dpi-desync=fake --new --filter-tcp=80 --dpi-desync=fake");
+ }
+ #[test] fn rejects_unknown_scripts(){
+  assert!(command_from_script("echo hi","C:\\Z","12","12").is_err());
+  assert!(command_from_script("start \"x\" \"%BIN%winws2.exe\" --a=%Unknown%","C:\\Z","12","12").is_err());
+  assert!(command_from_script("start \"x\" \"%BIN%winws2.exe\" --a=1","C:\\Z\\%x%","12","12").is_err());
+ }
+}
+#[cfg(test)] mod tests {use super::*;#[test] fn parse_all_real_strategies(){let data=std::fs::read(std::env::var("ZAPRET_TEST_ZIP").unwrap()).unwrap();let (root,names)=archive_scripts(&data).unwrap();assert!(names.len()>5);for name in names {strategy_arguments(&data,&root,&name,Path::new("C:\\Program Files\\Zapret Manager\\version")).unwrap_or_else(|e|panic!("{name}: {e}"));}}}
+
+#[cfg(all(test,windows))]
+mod windows_integration {
+ use super::*;
+ use base64::{engine::general_purpose::STANDARD,Engine as _};
+ fn invoke(payload:serde_json::Value)->Result<String,String>{let p=STANDARD.encode(serde_json::to_vec(&payload).unwrap());powershell(&include_str!("control.ps1").replace("__PAYLOAD__",&p),false)}
+ #[test] fn isolated_runner_service_lifecycle(){
+  if std::env::var("ZAPRET_SERVICE_TEST").as_deref()!=Ok("1") || std::env::var("GITHUB_ACTIONS").as_deref()!=Ok("true") {return}

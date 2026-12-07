@@ -1,0 +1,39 @@
+        New-Service -Name $serviceName -BinaryPathName ('"' + $exe + '" ' + $cands[0].args) -DisplayName 'Zapret Manager' -StartupType Manual | Out-Null
+        New-ItemProperty -LiteralPath $key -Name ZapretManagerOwner -PropertyType String -Value 'RetockerZapretManager' -Force | Out-Null
+      }
+      $found = $null; $i = 0; $n = $cands.Count; $divertReset = $false
+      foreach ($c in $cands) {
+        $i++
+        try { [IO.File]::WriteAllText([string]$p.progress, "$i/$n|$($c.name)") } catch {}
+        if ((Get-Service -Name $serviceName).Status -ne 'Stopped') { Stop-Service -Name $serviceName -Force; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }
+        if (-not $divertReset) { Reset-Divert; $divertReset = $true }
+        [ZapretServiceNative]::Change($serviceName, ('"' + $exe + '" ' + $c.args), 3)
+        try {
+          Start-Service -Name $serviceName
+          (Get-Service -Name $serviceName).WaitForStatus('Running',[TimeSpan]::FromSeconds(20))
+          Start-Sleep -Seconds 2
+          if ((Get-Service -Name $serviceName).Status -ne 'Running') { continue }
+        } catch { continue }
+        $ok = $true
+        foreach ($t in $targets) { if (-not (Test-Site $t)) { $ok = $false; break } }
+        if ($ok) { $found = $c; break }
+      }
+      if ($found) {
+        [ZapretServiceNative]::Change($serviceName, ('"' + $exe + '" ' + $found.args), $mode)
+        New-ItemProperty -LiteralPath $key -Name ZapretManagerStrategy -PropertyType String -Value ([string]$found.name) -Force | Out-Null
+        try { [IO.File]::WriteAllText([string]$p.progress, "ok|$($found.name)") } catch {}
+        exit 0
+      }
+      # Nothing worked: put back what was there before.
+      if ((Get-Service -Name $serviceName).Status -ne 'Stopped') { Stop-Service -Name $serviceName -Force; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }
+      if ($oldPath) {
+        $back = if ($oldMode -eq 2) {2} elseif ($oldMode -eq 4) {4} else {3}
+        [ZapretServiceNative]::Change($serviceName, $oldPath, $back)
+        if ($wasRunning -and $back -ne 4) { Start-Service -Name $serviceName -ErrorAction SilentlyContinue }
+      }
+      exit 17
+    }
+    $oldPath = $null; $oldMode = $null; $wasRunning=$false
+    if ($existing) {
+      $oldPath=$props.ImagePath; $oldMode=[int]$props.Start; $wasRunning=((Get-Service -Name $serviceName).Status -eq 'Running')
+      if ($wasRunning) {Stop-Service -Name $serviceName; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))}

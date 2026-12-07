@@ -1,0 +1,24 @@
+  assert!(safe_tag(&r.tag));
+  assert_eq!(r.digest.len(), 64);
+  assert!(valid_asset_url(&r.href, &r.tag));
+ }
+ #[test] fn rejects_paths_and_urls() {
+  for n in ["../bad", "/absolute", "folder/../bad", "C:/bad", "a\\b", "foo./evil"] {assert!(!safe_zip_name(n),"{n}");}
+  assert!(safe_zip_name("release/bin/winws.exe"));
+  assert!(valid_asset_url("https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/zapret.zip", "1.10.4"));
+  assert!(!valid_asset_url("https://evil.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/x.zip", "1.10.4"));
+  assert!(!valid_asset_url("https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/x.zip?x=1", "1.10.4"));
+ }
+ #[test] fn accepts_both_winws_generations() {
+  let root=std::env::temp_dir().join(format!("zm-winws-{}", std::process::id()));
+  let _=fs::remove_dir_all(&root);
+  fs::create_dir_all(root.join("bin")).unwrap();
+  assert!(!has_winws(&root));
+  fs::write(root.join("bin").join("winws2.exe"), b"x").unwrap();
+  assert!(has_winws(&root));
+  fs::remove_file(root.join("bin").join("winws2.exe")).unwrap();
+  fs::write(root.join("bin").join("winws.exe"), b"x").unwrap();
+  assert!(has_winws(&root));
+  let _=fs::remove_dir_all(&root);
+ }
+}

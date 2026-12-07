@@ -1,0 +1,26 @@
+ names.sort();if names.is_empty(){return Err("Стратегии в архиве не найдены".into())}Ok((top,names))
+}
+fn load_archive()->Result<(PathBuf,String,Vec<u8>),String>{let (p,tag)=latest_archive(&versions_path()?)?;let data=fs::read(&p).map_err(|e|e.to_string())?;if data.len()>40*1024*1024{return Err("Архив слишком велик".into())}Ok((p,tag,data))}
+/// YouTube WS from the official service.bat 2.x in its default mode (ws-disorder): its own profile for googlevideo.
+fn youtube_ws(lua:&str)->(String,String){
+ let opts=format!("--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"{lua}wssize-compensate.lua\" --lua-init=@\"{lua}wssize-retry.lua\"");
+ let profile="--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero --new".to_string();
+ (opts,profile)
+}
+/// Arguments of a general*.bat: everything after "%BIN%winws2.exe" (Zapret 2.x) or "%BIN%winws.exe" (1.x),
+/// with the folders and settings filled in. `root` is the unpacked release folder the service runs from.
+fn command_from_script(s:&str,root:&str,gt:&str,gu:&str)->Result<String,String>{
+ let (marker,v2)=if s.contains("%BIN%winws2.exe\""){("%BIN%winws2.exe\"",true)}else{("%BIN%winws.exe\"",false)};
+ let pos=s.find(marker).ok_or("Неизвестный формат стратегии")?;
+ let tail=&s[pos+marker.len()..];let mut lines=Vec::new();
+ for l in tail.lines(){
+  let t=l.trim();
+  // 2.x puts empty lines between blocks of one ^-continued command; cmd skips them as well.
+  if t.is_empty(){if lines.is_empty(){break}continue}
+  if !t.starts_with("--")&&!t.starts_with('%')&&!lines.is_empty(){return Err("Неизвестный формат команды стратегии".into())}
+  let continued=t.ends_with('^');lines.push(t.trim_end_matches('^').trim());if !continued{break}
+ }
+ if lines.is_empty() {return Err("Пустая стратегия".into())}
+ let raw=lines.join(" ");if raw.contains(['\r','\n','&','|','<','>'])||raw.matches('"').count()%2!=0{return Err("Неподдерживаемые параметры стратегии".into())}
+ if root.contains(['"','\r','\n','%']){return Err("Недопустимый путь установки".into())}
+ let bin=format!("{}\\bin\\",root);let lists=format!("{}\\lists\\",root);let lua=format!("{}\\lua\\",root);

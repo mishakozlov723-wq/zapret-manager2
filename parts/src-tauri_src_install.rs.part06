@@ -1,0 +1,34 @@
+    match result.code() { Some(0)=>Ok(if restore {"Тип запуска восстановлен. Служба не запущена автоматически."} else {"Служба остановлена, автозапуск отключён. Её файлы сохранены."}.into()), Some(10)=>Err("Служба zapret не найдена; ничего не изменено.".into()), Some(11)=>Err("Службу не удалось однозначно определить как Flowseal Zapret; ничего не изменено.".into()), Some(12)=>Err("Нет сохранённого типа запуска службы.".into()), Some(13)=>Err("Права администратора не получены или запрос отменён.".into()), _=>Err("Не удалось завершить операцию. Проверь состояние службы: она могла остановиться, но автозапуск остаться включённым.".into()) }
+}
+#[tauri::command]
+pub async fn disable_old_service() -> Result<String,String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os="windows")] {service_action(false)}
+        #[cfg(not(target_os="windows"))] {Err("Доступно только в Windows".into())}
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn restore_old_service() -> Result<String,String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os="windows")] {service_action(true)}
+        #[cfg(not(target_os="windows"))] {Err("Доступно только в Windows".into())}
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test] fn download_and_unpack_official_release() {
+  let path=std::env::temp_dir().join(format!("zapret-manager-test-{}", std::process::id()));
+  let result=download_install(&path).expect("official download, sha256 check, extraction");
+  assert!(Path::new(&result.folder).join("service.bat").is_file());
+  assert!(has_winws(Path::new(&result.folder)), "bin\\winws2.exe or bin\\winws.exe");
+  assert!(!result.reused);
+  // Second call must reuse the verified copy, not create another folder.
+  let again=download_install(&path).expect("second call");
+  assert!(again.reused);
+  assert_eq!(std::fs::read_dir(&path).unwrap().count(), 1);
+  std::fs::remove_dir_all(path).unwrap();
+ }
+ #[test] fn finds_release_without_api() {
+  let agent = crate::https_agent(Duration::from_secs(60)).unwrap();
+  let r = remote_from_web(&agent).expect("tag and sha256 from github.com pages");

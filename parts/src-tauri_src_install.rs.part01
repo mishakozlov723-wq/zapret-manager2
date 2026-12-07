@@ -1,0 +1,39 @@
+use serde::Serialize;
+use crate::net::NetError;
+use sha2::{Digest, Sha256};
+use std::{fs::{self, File}, io::{self, Read, Write, Cursor}, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
+
+const MAX_ZIP: u64 = 40 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 200 * 1024 * 1024;
+#[derive(Serialize)]
+pub struct Installed { pub tag: String, pub folder: String, pub reused: bool }
+
+fn safe_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 64 && tag.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) && tag != "." && tag != ".."
+}
+fn valid_asset_url(value: &str, tag: &str) -> bool {
+    if !safe_tag(tag) { return false; }
+    let Ok(u) = url::Url::parse(value) else { return false };
+    let prefix = format!("/Flowseal/zapret-discord-youtube/releases/download/{tag}/");
+    u.scheme() == "https" && u.host_str() == Some("github.com") && u.port().is_none() && u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none() && u.path().starts_with(&prefix) && u.path().ends_with(".zip") && !u.path()[prefix.len()..].contains('/')
+}
+fn safe_zip_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('\\') && !name.contains(':') && !name.starts_with('/') && name.split('/').filter(|p| !p.is_empty()).all(|p| p != "." && p != ".." && !p.ends_with(' ') && !p.ends_with('.'))
+}
+/// Zapret 2.x ships bin\winws2.exe (zapret2 core with Lua), 1.x shipped bin\winws.exe.
+pub(crate) fn has_winws(root: &Path) -> bool {
+    root.join("bin").join("winws2.exe").is_file() || root.join("bin").join("winws.exe").is_file()
+}
+fn unpack(data: &[u8], target: &Path) -> Result<PathBuf, String> {
+    let mut z = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("Неверный ZIP: {e}"))?;
+    if z.len() > 5000 { return Err("Слишком много файлов в архиве".into()); }
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        let f = z.by_index(i).map_err(|e| e.to_string())?;
+        if !safe_zip_name(f.name()) || f.enclosed_name().is_none() || f.unix_mode().map_or(false, |m| (m & 0o170000) == 0o120000) { return Err("Архив содержит небезопасный путь или ссылку".into()); }
+        total = total.checked_add(f.size()).ok_or("Слишком большой архив")?;
+        if total > MAX_UNPACKED { return Err("Архив слишком велик".into()); }
+    }
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+        let expected_size = f.size();

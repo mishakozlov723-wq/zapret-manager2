@@ -20,6 +20,10 @@ fn valid_asset_url(value: &str, tag: &str) -> bool {
 fn safe_zip_name(name: &str) -> bool {
     !name.is_empty() && !name.contains('\\') && !name.contains(':') && !name.starts_with('/') && name.split('/').filter(|p| !p.is_empty()).all(|p| p != "." && p != ".." && !p.ends_with(' ') && !p.ends_with('.'))
 }
+/// Zapret 2.x ships bin\winws2.exe (zapret2 core with Lua), 1.x shipped bin\winws.exe.
+pub(crate) fn has_winws(root: &Path) -> bool {
+    root.join("bin").join("winws2.exe").is_file() || root.join("bin").join("winws.exe").is_file()
+}
 fn unpack(data: &[u8], target: &Path) -> Result<PathBuf, String> {
     let mut z = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("Неверный ZIP: {e}"))?;
     if z.len() > 5000 { return Err("Слишком много файлов в архиве".into()); }
@@ -42,7 +46,7 @@ fn unpack(data: &[u8], target: &Path) -> Result<PathBuf, String> {
     }
     let entries: Vec<_> = fs::read_dir(target).map_err(|e| e.to_string())?.collect::<Result<_,_>>().map_err(|e| e.to_string())?;
     let root = if target.join("service.bat").is_file() { target.to_owned() } else if entries.len() == 1 && entries[0].path().is_dir() { entries[0].path() } else { return Err("Неожиданная структура архива".into()); };
-    if !root.join("service.bat").is_file() || !root.join("bin").join("winws.exe").is_file() || !root.join("lists").is_dir() { return Err("В архиве отсутствуют файлы Zapret".into()); }
+    if !root.join("service.bat").is_file() || !has_winws(&root) || !root.join("lists").is_dir() { return Err("В архиве отсутствуют файлы Zapret".into()); }
     Ok(root)
 }
 // A verified copy of this exact release already on disk: reuse it instead of piling up duplicate folders.
@@ -57,7 +61,7 @@ fn existing_release(base: &Path, tag: &str, digest: &str) -> Option<Installed> {
         let Ok(items) = fs::read_dir(&files) else { continue };
         let dirs: Vec<_> = items.flatten().filter(|x| x.path().is_dir()).collect();
         let root = if files.join("service.bat").is_file() { files.clone() } else if dirs.len() == 1 { dirs[0].path() } else { continue };
-        if root.join("service.bat").is_file() && root.join("bin").join("winws.exe").is_file() {
+        if root.join("service.bat").is_file() && has_winws(&root) {
             let _ = fs::write(entry.path().join("release.sha256"), digest);
             return Some(Installed { tag: tag.to_owned(), folder: root.display().to_string(), reused: true });
         }
@@ -148,7 +152,7 @@ try {
  $key='HKLM:\SYSTEM\CurrentControlSet\Services\zapret'
  if (-not (Test-Path $key)) { exit 10 }
  $props=Get-ItemProperty -LiteralPath $key
- if (-not $props.'zapret-discord-youtube' -or $props.ImagePath -notmatch '(?i)winws\.exe') { exit 11 }
+ if (-not $props.'zapret-discord-youtube' -or $props.ImagePath -notmatch '(?i)winws2?\.exe') { exit 11 }
  if ('__ACTION__' -eq 'stop') {
    if (-not (Get-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart' -ErrorAction SilentlyContinue)) {
      New-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart' -PropertyType DWord -Value $props.Start -Force | Out-Null
@@ -194,7 +198,7 @@ mod tests {
   let path=std::env::temp_dir().join(format!("zapret-manager-test-{}", std::process::id()));
   let result=download_install(&path).expect("official download, sha256 check, extraction");
   assert!(Path::new(&result.folder).join("service.bat").is_file());
-  assert!(Path::new(&result.folder).join("bin/winws.exe").is_file());
+  assert!(has_winws(Path::new(&result.folder)), "bin\\winws2.exe or bin\\winws.exe");
   assert!(!result.reused);
   // Second call must reuse the verified copy, not create another folder.
   let again=download_install(&path).expect("second call");
@@ -215,5 +219,17 @@ mod tests {
   assert!(valid_asset_url("https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/zapret.zip", "1.10.4"));
   assert!(!valid_asset_url("https://evil.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/x.zip", "1.10.4"));
   assert!(!valid_asset_url("https://github.com/Flowseal/zapret-discord-youtube/releases/download/1.10.4/x.zip?x=1", "1.10.4"));
+ }
+ #[test] fn accepts_both_winws_generations() {
+  let root=std::env::temp_dir().join(format!("zm-winws-{}", std::process::id()));
+  let _=fs::remove_dir_all(&root);
+  fs::create_dir_all(root.join("bin")).unwrap();
+  assert!(!has_winws(&root));
+  fs::write(root.join("bin").join("winws2.exe"), b"x").unwrap();
+  assert!(has_winws(&root));
+  fs::remove_file(root.join("bin").join("winws2.exe")).unwrap();
+  fs::write(root.join("bin").join("winws.exe"), b"x").unwrap();
+  assert!(has_winws(&root));
+  let _=fs::remove_dir_all(&root);
  }
 }

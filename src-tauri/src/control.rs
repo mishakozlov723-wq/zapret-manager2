@@ -28,18 +28,41 @@ fn archive_scripts(data:&[u8])->Result<(String,Vec<String>),String>{
  names.sort();if names.is_empty(){return Err("Стратегии в архиве не найдены".into())}Ok((top,names))
 }
 fn load_archive()->Result<(PathBuf,String,Vec<u8>),String>{let (p,tag)=latest_archive(&versions_path()?)?;let data=fs::read(&p).map_err(|e|e.to_string())?;if data.len()>40*1024*1024{return Err("Архив слишком велик".into())}Ok((p,tag,data))}
+/// YouTube WS from the official service.bat 2.x in its default mode (ws-disorder): its own profile for googlevideo.
+fn youtube_ws(lua:&str)->(String,String){
+ let opts=format!("--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"{lua}wssize-compensate.lua\" --lua-init=@\"{lua}wssize-retry.lua\"");
+ let profile="--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero --new".to_string();
+ (opts,profile)
+}
+/// Arguments of a general*.bat: everything after "%BIN%winws2.exe" (Zapret 2.x) or "%BIN%winws.exe" (1.x),
+/// with the folders and settings filled in. `root` is the unpacked release folder the service runs from.
+fn command_from_script(s:&str,root:&str,gt:&str,gu:&str)->Result<String,String>{
+ let (marker,v2)=if s.contains("%BIN%winws2.exe\""){("%BIN%winws2.exe\"",true)}else{("%BIN%winws.exe\"",false)};
+ let pos=s.find(marker).ok_or("Неизвестный формат стратегии")?;
+ let tail=&s[pos+marker.len()..];let mut lines=Vec::new();
+ for l in tail.lines(){
+  let t=l.trim();
+  // 2.x puts empty lines between blocks of one ^-continued command; cmd skips them as well.
+  if t.is_empty(){if lines.is_empty(){break}continue}
+  if !t.starts_with("--")&&!t.starts_with('%')&&!lines.is_empty(){return Err("Неизвестный формат команды стратегии".into())}
+  let continued=t.ends_with('^');lines.push(t.trim_end_matches('^').trim());if !continued{break}
+ }
+ if lines.is_empty() {return Err("Пустая стратегия".into())}
+ let raw=lines.join(" ");if raw.contains(['\r','\n','&','|','<','>'])||raw.matches('"').count()%2!=0{return Err("Неподдерживаемые параметры стратегии".into())}
+ if root.contains(['"','\r','\n','%']){return Err("Недопустимый путь установки".into())}
+ let bin=format!("{}\\bin\\",root);let lists=format!("{}\\lists\\",root);let lua=format!("{}\\lua\\",root);
+ let (ws_opts,ws_profile)=if v2 {youtube_ws(&lua)} else {(String::new(),String::new())};
+ let game=if gt!="12" {gt} else {gu};
+ let args=raw.replace("%BIN%",&bin).replace("%LISTS%",&lists).replace("%LUA%",&lua).replace("%GameFilterTCP%",gt).replace("%GameFilterUDP%",gu).replace("%GameFilter%",game).replace("%YoutubeWSOptions%",&ws_opts).replace("%YoutubeWSProfile%",&ws_profile);
+ if args.contains('%'){return Err("Эта стратегия использует неподдерживаемые настройки".into())}
+ // As in the official service.bat: winws2 must work from bin, where blobs.lua looks for its .bin files.
+ Ok(if v2 {format!("--chdir {args}")} else {args})
+}
 fn strategy_arguments(data:&[u8],root:&str,name:&str,dest:&Path)->Result<String,String>{
  let mut z=zip::ZipArchive::new(Cursor::new(data)).map_err(|e|e.to_string())?;let mut f=z.by_name(&format!("{root}/{name}")).map_err(|_|"Стратегия не найдена")?;
  if f.size()>100_000{return Err("Стратегия слишком велика".into())}let mut s=String::new();f.read_to_string(&mut s).map_err(|e|e.to_string())?;
- let marker="%BIN%winws.exe\""; let pos=s.find(marker).ok_or("Неизвестный формат стратегии")?;
- let tail=&s[pos+marker.len()..];let mut lines=Vec::new();for l in tail.lines(){let t=l.trim();if t.is_empty(){break}if !t.starts_with("--")&&!lines.is_empty(){return Err("Неизвестный формат команды стратегии".into())}let continued=t.ends_with('^');lines.push(t.trim_end_matches('^').trim());if !continued{break}}
- if lines.is_empty() {return Err("Пустая стратегия".into())}
- let raw=lines.join(" ");if raw.contains(['\r','\n','&','|','<','>'])||raw.matches('"').count()%2!=0{return Err("Неподдерживаемые параметры стратегии".into())}
- let root=dest.to_string_lossy().to_string();if root.contains(['"','\r','\n','%']){return Err("Недопустимый путь установки".into())}
- let bin=format!("{}\\bin\\",root);let lists=format!("{}\\lists\\",root);
  let (gt,gu)=super::settings::game_ports(&super::settings::load());
- let args=raw.replace("%BIN%",&bin).replace("%LISTS%",&lists).replace("%GameFilterTCP%",gt).replace("%GameFilterUDP%",gu);
- if args.contains('%'){return Err("Эта стратегия использует неподдерживаемые настройки".into())}Ok(args)
+ command_from_script(&s,&dest.to_string_lossy(),gt,gu)
 }
 #[tauri::command]
 pub async fn strategies()->Result<StrategyList,String>{tauri::async_runtime::spawn_blocking(||{let (_,tag,data)=load_archive()?;let (_,names)=archive_scripts(&data)?;Ok(StrategyList{version:tag,strategies:names})}).await.map_err(|e|e.to_string())?}
@@ -79,7 +102,7 @@ pub(crate) fn powershell(script:&str,elevated:bool)->Result<String,String>{
  let result=cmd.creation_flags(0x08000000).output().map_err(|e|e.to_string())?;
  if result.status.success(){return Ok(String::from_utf8_lossy(&result.stdout).trim().to_string())}
  if std::env::var("ZAPRET_SERVICE_TEST").as_deref()==Ok("1") { eprintln!("PowerShell status {:?}; stderr: {}; stdout: {}",result.status.code(),String::from_utf8_lossy(&result.stderr),String::from_utf8_lossy(&result.stdout)); }
- Err(match result.status.code(){Some(10)=>"Старый Zapret ещё запущен или включён его автозапуск. Сначала отключи старую службу на главной.",Some(11)=>"Обнаружен другой работающий winws. Останови его вручную, затем повтори.",Some(12)=>"Найдена чужая служба с именем менеджера. Ничего не изменено.",Some(13)=>"Ошибка проверки официального архива или защищённой папки.",Some(14)=>"Служба не запустилась. Проверь, не мешают ли другие программы или антивирус.",Some(15)=>"Сначала выбери стратегию и подключи её.",Some(17)=>"Ни одна стратегия не открыла YouTube и Discord. Проверьте предупреждения на главной (DNS, VPN) или выберите стратегию вручную.",Some(16)=>"Антивирус удалил или заблокировал файлы Zapret (winws.exe). Добавьте папку службы из Настроек в исключения антивируса и нажмите «Подключить» ещё раз.",Some(90)=>"Подтверждение администратора отменено или не получено.",_=>"Windows не смогла выполнить операцию. Проверь состояние службы."}.into())
+ Err(match result.status.code(){Some(10)=>"Старый Zapret ещё запущен или включён его автозапуск. Сначала отключи старую службу на главной.",Some(11)=>"Обнаружен другой работающий winws. Останови его вручную, затем повтори.",Some(12)=>"Найдена чужая служба с именем менеджера. Ничего не изменено.",Some(13)=>"Ошибка проверки официального архива или защищённой папки.",Some(14)=>"Служба не запустилась. Проверь, не мешают ли другие программы или антивирус.",Some(15)=>"Сначала выбери стратегию и подключи её.",Some(17)=>"Ни одна стратегия не открыла YouTube и Discord. Проверьте предупреждения на главной (DNS, VPN) или выберите стратегию вручную.",Some(16)=>"Антивирус удалил или заблокировал файлы Zapret (winws2.exe / winws.exe). Добавьте папку службы из Настроек в исключения антивируса и нажмите «Подключить» ещё раз.",Some(90)=>"Подтверждение администратора отменено или не получено.",_=>"Windows не смогла выполнить операцию. Проверь состояние службы."}.into())
 }
 #[cfg(windows)]
 fn run_action(action:&str,name:Option<String>)->Result<String,String>{
@@ -225,6 +248,57 @@ pub async fn overview()->Result<serde_json::Value,String>{tauri::async_runtime::
   assert_eq!(classify_dns(ips(&["10.10.34.35","0.0.0.0"])),"spoofed");
   assert_eq!(classify_dns(ips(&["142.250.74.110"])),"ok");
   assert_eq!(classify_dns(ips(&["127.0.0.1","142.250.74.110"])),"ok");
+ }
+}
+#[cfg(test)] mod script_tests {
+ use super::command_from_script;
+ // Shortened copy of general.bat from Zapret 2.0.0: empty lines inside the command, Lua and YouTube WS variables.
+ const V2:&str=r#"@echo off
+cd /d "%~dp0"
+call service.bat load_youtube_ws
+set "BIN=%~dp0bin\"
+set "LISTS=%~dp0lists\"
+set "LUA=%~dp0lua\"
+cd /d %BIN%
+
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,%GameFilterTCP% --wf-udp-out=443,%GameFilterUDP% %YoutubeWSOptions% ^
+
+--lua-init=@"%LUA%blobs.lua" ^
+--lua-init=@"%LUA%zapret-lib.lua" ^
+
+--template=h ^
+--hostlist-exclude="%LISTS%list-exclude.txt" --hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--new ^
+
+%YoutubeWSProfile% ^
+--name="Domain Quic" ^
+--filter-udp=443 ^
+--hostlist="%LISTS%list-general.txt"         --hostlist="%LISTS%list-general-user.txt" ^
+--lua-desync=fake:blob=quic_google:repeats=6 ^
+--new ^
+
+--name="GameFilter UDP" ^
+--filter-udp=%GameFilterUDP% ^
+--lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all
+"#;
+ const V1:&str="start \"zapret: %~n0\" /min \"%BIN%winws.exe\" --wf-tcp=80,443,%GameFilterTCP% --wf-udp=443,%GameFilterUDP% ^\n--filter-udp=443 --hostlist=\"%LISTS%list-general.txt\" --dpi-desync=fake --new ^\n--filter-tcp=80 --dpi-desync=fake\n\necho done\n";
+ #[test] fn parses_zapret2_script(){
+  let a=command_from_script(V2,"C:\\Z\\r","12","1024-65535").unwrap();
+  assert!(a.starts_with("--chdir --wf-tcp-out=80,443,12 --wf-udp-out=443,1024-65535 --wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"C:\\Z\\r\\lua\\wssize-compensate.lua\""),"{a}");
+  assert!(a.contains("--lua-init=@\"C:\\Z\\r\\lua\\blobs.lua\" --lua-init=@\"C:\\Z\\r\\lua\\zapret-lib.lua\" --template=h"),"{a}");
+  assert!(a.contains("--new --name=GooglevideoWS --filter-tcp=443"),"{a}");
+  assert!(a.contains("--hostlist=\"C:\\Z\\r\\lists\\list-general.txt\""),"{a}");
+  assert!(a.ends_with("--filter-udp=1024-65535 --lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all"),"{a}");
+  assert!(!a.contains('%') && !a.contains('^'),"{a}");
+ }
+ #[test] fn parses_zapret1_script(){
+  let a=command_from_script(V1,"C:\\Z\\r","12","12").unwrap();
+  assert_eq!(a,"--wf-tcp=80,443,12 --wf-udp=443,12 --filter-udp=443 --hostlist=\"C:\\Z\\r\\lists\\list-general.txt\" --dpi-desync=fake --new --filter-tcp=80 --dpi-desync=fake");
+ }
+ #[test] fn rejects_unknown_scripts(){
+  assert!(command_from_script("echo hi","C:\\Z","12","12").is_err());
+  assert!(command_from_script("start \"x\" \"%BIN%winws2.exe\" --a=%Unknown%","C:\\Z","12","12").is_err());
+  assert!(command_from_script("start \"x\" \"%BIN%winws2.exe\" --a=1","C:\\Z\\%x%","12","12").is_err());
  }
 }
 #[cfg(test)] mod tests {use super::*;#[test] fn parse_all_real_strategies(){let data=std::fs::read(std::env::var("ZAPRET_TEST_ZIP").unwrap()).unwrap();let (root,names)=archive_scripts(&data).unwrap();assert!(names.len()>5);for name in names {strategy_arguments(&data,&root,&name,Path::new("C:\\Program Files\\Zapret Manager\\version")).unwrap_or_else(|e|panic!("{name}: {e}"));}}}

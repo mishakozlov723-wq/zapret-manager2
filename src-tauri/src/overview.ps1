@@ -9,7 +9,7 @@ if ($legacy) {
     present = $true
     running = ($legacy.State -ne 'Stopped')
     automatic = ($lp.Start -eq 2)
-    flowseal = [bool]($lp.'zapret-discord-youtube') -and ($lp.ImagePath -match '(?i)winws\.exe')
+    flowseal = [bool]($lp.'zapret-discord-youtube') -and ($lp.ImagePath -match '(?i)winws2?\.exe')
     strategy = [string]$lp.'zapret-discord-youtube'
     restorable = ($null -ne $lp.ZapretManagerPreviousStart)
     pid = [int]$legacy.ProcessId
@@ -30,9 +30,9 @@ if ($mgr) {
   }
 } else { $r.manager = [ordered]@{ present = $false; owned = $false; running = $false; state = ''; automatic = $false; strategy = ''; pid = 0 } }
 
-# winws.exe that belongs neither to our service nor to the old one: a manually started general*.bat.
+# winws.exe / winws2.exe that belongs neither to our service nor to the old one: a manually started general*.bat.
 $known = @($r.manager.pid, $r.legacy.pid) | Where-Object { $_ -gt 0 }
-$r.foreign = @(Get-CimInstance Win32_Process -Filter "Name='winws.exe'" | Where-Object { $known -notcontains [int]$_.ProcessId } | ForEach-Object { [int]$_.ProcessId })
+$r.foreign = @(Get-CimInstance Win32_Process -Filter "Name='winws.exe' OR Name='winws2.exe'" | Where-Object { $known -notcontains [int]$_.ProcessId } | ForEach-Object { [int]$_.ProcessId })
 
 # Other bypasses that grab WinDivert or reroute traffic.
 $svc = @()

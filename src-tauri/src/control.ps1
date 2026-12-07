@@ -6,6 +6,12 @@ try {
   $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ZapretManagerWinws'
   $defaultBase = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Zapret Manager\versions'
   $base = $defaultBase
+  # Zapret 2.x ships bin\winws2.exe (zapret2 core), 1.x shipped bin\winws.exe.
+  function Get-Winws([string]$dir) {
+    foreach ($n in @('winws2.exe','winws.exe')) { $f = Join-Path $dir ('bin\' + $n); if (Test-Path -LiteralPath $f) { return $f } }
+    return $null
+  }
+  $winwsFilter = "Name='winws.exe' OR Name='winws2.exe'"
   if ($p.base) {
     # Custom folder from settings: local drive path, always ends with our own ZapretManager subfolder.
     if ($p.base -notmatch '^[a-zA-Z]:\\[^"%<>|?*]*\\ZapretManager$' -or $p.base -match '\\\.\.?(\\|$)') { exit 13 }
@@ -15,7 +21,7 @@ try {
   if ($existing) {
     $props = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
     # The install folder may have been changed since the service was created, so check ownership and the winws binary only.
-    if ($props.ZapretManagerOwner -ne 'RetockerZapretManager' -or $props.ImagePath -notmatch '(?i)^"[a-z]:\\[^"]+\\bin\\winws\.exe"') { exit 12 }
+    if ($props.ZapretManagerOwner -ne 'RetockerZapretManager' -or $props.ImagePath -notmatch '(?i)^"[a-z]:\\[^"]+\\bin\\winws2?\.exe"') { exit 12 }
   }
   if ($p.action -eq 'connect' -or $p.action -eq 'autopick') {
     Add-Type -TypeDefinition @'
@@ -41,7 +47,7 @@ public static class ZapretServiceNative {
     $old = Get-CimInstance Win32_Service -Filter "Name='zapret'"
     if ($old) { $oldProps=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret'; if ($old.State -ne 'Stopped' -or $oldProps.Start -eq 2) {exit 10} }
     $ourPid = if ($existing) { [int]$existing.ProcessId } else { 0 }
-    $other = @(Get-CimInstance Win32_Process -Filter "Name='winws.exe'" | Where-Object { $_.ProcessId -ne $ourPid })
+    $other = @(Get-CimInstance Win32_Process -Filter $winwsFilter | Where-Object { $_.ProcessId -ne $ourPid })
     if ($other.Count -gt 0) { exit 11 }
     if ($p.sha -notmatch '^[a-f0-9]{64}$' -or $p.root -notmatch '^[a-zA-Z0-9._-]+$' -or $p.root -in @('.','..')) { exit 13 }
     $cands = @()
@@ -65,9 +71,9 @@ public static class ZapretServiceNative {
     $version = Join-Path $base $p.sha
     $ready = Join-Path $version '.ready'
     $copy = Join-Path $version $p.root
-    $whole = (Test-Path $ready) -and (Test-Path (Join-Path $copy 'bin\winws.exe')) -and (Test-Path (Join-Path $copy 'service.bat'))
+    $whole = (Test-Path $ready) -and [bool](Get-Winws $copy) -and (Test-Path (Join-Path $copy 'service.bat'))
     if ((Test-Path $version) -and -not $whole) {
-      # Broken copy: unpacking was interrupted or an antivirus removed winws.exe. Unpack it again from scratch.
+      # Broken copy: unpacking was interrupted or an antivirus removed winws. Unpack it again from scratch.
       $img = if ($existing) { [string]$props.ImagePath } else { '' }
       if ($img -and $img.StartsWith('"' + $version + '\', [StringComparison]::OrdinalIgnoreCase) -and (Get-Service -Name $serviceName).Status -ne 'Stopped') {
         Stop-Service -Name $serviceName -Force; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))
@@ -85,7 +91,7 @@ public static class ZapretServiceNative {
       [Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null
       try { [IO.Compression.ZipFile]::ExtractToDirectory($archive,$version) } catch { exit 16 }
       $folder = Join-Path $version $p.root
-      if (-not (Test-Path (Join-Path $folder 'bin\winws.exe')) -or -not (Test-Path (Join-Path $folder 'service.bat'))) { exit 16 }
+      if (-not (Get-Winws $folder) -or -not (Test-Path (Join-Path $folder 'service.bat'))) { exit 16 }
       $lists=Join-Path $folder 'lists'
       foreach ($entry in @(@('ipset-exclude-user.txt','203.0.113.113/32'),@('list-general-user.txt',"# Never leave this file empty`r`ndomain.example.abc"),@('list-exclude-user.txt','domain.example.abc'))) {
         $file=Join-Path $lists $entry[0]; if (-not (Test-Path $file)) { [IO.File]::WriteAllText($file,$entry[1]+"`r`n") }
@@ -93,8 +99,12 @@ public static class ZapretServiceNative {
       [IO.File]::WriteAllText($ready, $p.sha)
     }
     $folder=Join-Path $version $p.root
-    $exe=Join-Path $folder 'bin\winws.exe'
-    if (-not (Test-Path $exe)) { exit 16 }
+    $exe=Get-Winws $folder
+    if (-not $exe) { exit 16 }
+    # Switching between winws.exe (1.x) and winws2.exe (2.x): release the WinDivert driver the old binary loaded.
+    function Reset-Divert {
+      if ($existing -and [string]$props.ImagePath -notlike ('*\' + (Split-Path $exe -Leaf) + '"*')) { try { & sc.exe stop WinDivert | Out-Null } catch {} }
+    }
     # User's own sites go to list-general-user.txt (read by every general*.bat next to the stock list-general.txt).
     # Rewritten on every connect, so a fresh release keeps its new stock list and gets the user's additions on top.
     $userDomains = @($p.domains | Where-Object { $_ -match '^[a-z0-9-]+(\.[a-z0-9-]+)+$' })
@@ -133,11 +143,12 @@ public static class ZapretServiceNative {
         New-Service -Name $serviceName -BinaryPathName ('"' + $exe + '" ' + $cands[0].args) -DisplayName 'Zapret Manager' -StartupType Manual | Out-Null
         New-ItemProperty -LiteralPath $key -Name ZapretManagerOwner -PropertyType String -Value 'RetockerZapretManager' -Force | Out-Null
       }
-      $found = $null; $i = 0; $n = $cands.Count
+      $found = $null; $i = 0; $n = $cands.Count; $divertReset = $false
       foreach ($c in $cands) {
         $i++
         try { [IO.File]::WriteAllText([string]$p.progress, "$i/$n|$($c.name)") } catch {}
         if ((Get-Service -Name $serviceName).Status -ne 'Stopped') { Stop-Service -Name $serviceName -Force; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) }
+        if (-not $divertReset) { Reset-Divert; $divertReset = $true }
         [ZapretServiceNative]::Change($serviceName, ('"' + $exe + '" ' + $c.args), 3)
         try {
           Start-Service -Name $serviceName
@@ -168,6 +179,7 @@ public static class ZapretServiceNative {
     if ($existing) {
       $oldPath=$props.ImagePath; $oldMode=[int]$props.Start; $wasRunning=((Get-Service -Name $serviceName).Status -eq 'Running')
       if ($wasRunning) {Stop-Service -Name $serviceName; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))}
+      Reset-Divert
       # The user's remembered autostart choice wins; without one keep what the service had.
       $mode=if($null -ne $p.auto){if($p.auto){2}else{3}}elseif($oldMode -eq 2){2}else{3}
       try { [ZapretServiceNative]::Change($serviceName,$binary,$mode) }
@@ -201,7 +213,7 @@ public static class ZapretServiceNative {
     $legacySvc = Get-CimInstance Win32_Service -Filter "Name='zapret'"
     if ($legacySvc -and $legacySvc.State -ne 'Stopped') { exit 10 }
     $keep = if ($existing) { [int]$existing.ProcessId } else { 0 }
-    Get-CimInstance Win32_Process -Filter "Name='winws.exe'" | Where-Object { [int]$_.ProcessId -ne $keep } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Get-CimInstance Win32_Process -Filter $winwsFilter | Where-Object { [int]$_.ProcessId -ne $keep } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
   } elseif ($p.action -eq 'cleanup') {
     # Delete unpacked old versions chosen by the user. Never the folder the service runs from.
     $inUse = if ($existing) { [string]$props.ImagePath } else { '' }

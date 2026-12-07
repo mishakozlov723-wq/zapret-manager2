@@ -1,0 +1,43 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod install;
+mod net;
+mod update;
+mod control;
+mod settings;
+mod versions;
+use serde::Serialize;
+use std::time::Duration;
+use std::sync::Arc;
+
+#[derive(Serialize)]
+struct Detection { service: String, process: String, detail: String }
+#[derive(Serialize)]
+struct Release { tag: String, url: String }
+#[derive(Serialize)]
+struct Check { status: String, detail: String }
+
+// Use Windows' native certificate store, and always verify server certificates.
+fn https_agent(timeout: Duration) -> Result<ureq::Agent, String> {
+    let connector = native_tls::TlsConnector::new().map_err(|e| format!("Не удалось настроить HTTPS: {e}"))?;
+    Ok(ureq::AgentBuilder::new().tls_connector(Arc::new(connector)).timeout(timeout).build())
+}
+
+// Detection is deliberately read-only: no process is stopped, no service is changed.
+#[tauri::command]
+async fn detect() -> Result<Detection, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            use std::process::Command;
+            const NO_WINDOW: u32 = 0x08000000;
+            let s = Command::new("sc.exe").args(["query", "zapret"]).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&s.stdout);
+            let service = if !s.status.success() && text.contains("1060") { "Не найдена" } else if !s.status.success() { return Err("Не удалось проверить службу zapret".into()); } else if text.contains("RUNNING") { "Запущена" } else if text.contains("STOPPED") { "Остановлена" } else { "Обнаружена" };
+            // winws.exe (Zapret 1.x) and winws2.exe (Zapret 2.x).
+            let p = Command::new("tasklist.exe").args(["/FI", "IMAGENAME eq winws*", "/FO", "CSV", "/NH"]).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
+            if !p.status.success() { return Err("Не удалось проверить процессы Windows".into()); }
+            let list = String::from_utf8_lossy(&p.stdout).to_lowercase();
+            let process = if list.contains("winws.exe") || list.contains("winws2.exe") { "Найден" } else { "Не найден" };
+            Ok(Detection {service: service.into(), process: process.into(), detail: "Проверены служба zapret и процессы winws.exe / winws2.exe. Другие сборки могут не обнаруживаться.".into()})
+        }

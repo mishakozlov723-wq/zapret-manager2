@@ -1,0 +1,22 @@
+ let hash=super::net::digest_after(&html,&href).ok_or("Не удалось проверить архив на GitHub. Скачайте Zapret заново на главной.")?;
+ if hash!=actual{return Err("Архив не совпадает с официальным релизом".into())}
+ let _=fs::write(&mark,&actual);
+ Ok(actual)
+}
+#[cfg(windows)]
+pub(crate) fn powershell(script:&str,elevated:bool)->Result<String,String>{
+ use base64::{engine::general_purpose::STANDARD,Engine as _};use std::{process::Command,os::windows::process::CommandExt};
+ let encode=|s:&str|STANDARD.encode(s.encode_utf16().flat_map(|v|v.to_le_bytes()).collect::<Vec<u8>>());
+ let mut gz=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());
+ std::io::Write::write_all(&mut gz,script.as_bytes()).map_err(|e|e.to_string())?;
+ let compressed=STANDARD.encode(gz.finish().map_err(|e|e.to_string())?);
+ let unpacker=format!("$b=[Convert]::FromBase64String('{compressed}');$m=New-Object IO.MemoryStream(,$b);$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);. ([ScriptBlock]::Create($r.ReadToEnd()))");
+ let encoded=encode(&unpacker);
+ let mut cmd=Command::new("powershell.exe");cmd.args(["-NoProfile","-NonInteractive"]);
+ if elevated {
+  let launcher=format!("try {{$p=Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand','{encoded}' -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode}} catch {{exit 90}}");
+  cmd.args(["-Command",&launcher]);
+ } else {cmd.args(["-EncodedCommand",&encoded]);}
+ let result=cmd.creation_flags(0x08000000).output().map_err(|e|e.to_string())?;
+ if result.status.success(){return Ok(String::from_utf8_lossy(&result.stdout).trim().to_string())}
+ if std::env::var("ZAPRET_SERVICE_TEST").as_deref()==Ok("1") { eprintln!("PowerShell status {:?}; stderr: {}; stdout: {}",result.status.code(),String::from_utf8_lossy(&result.stderr),String::from_utf8_lossy(&result.stdout)); }

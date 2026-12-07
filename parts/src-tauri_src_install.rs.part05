@@ -1,0 +1,42 @@
+            if keep.is_some() { super::settings::move_versions(&base, &super::settings::archive_dir()?, keep.as_deref())?; }
+            Ok(got)
+        }
+        #[cfg(not(target_os="windows"))]
+        { Err("Установка доступна только в Windows".into()) }
+    }).await.map_err(|e| e.to_string())?
+}
+
+// Fixed script, no user-supplied commands or paths. Refuse an unrecognised service.
+#[cfg(target_os="windows")]
+fn service_action(restore: bool) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const SCRIPT: &str = r#"$ErrorActionPreference='Stop'
+try {
+ $key='HKLM:\SYSTEM\CurrentControlSet\Services\zapret'
+ if (-not (Test-Path $key)) { exit 10 }
+ $props=Get-ItemProperty -LiteralPath $key
+ if (-not $props.'zapret-discord-youtube' -or $props.ImagePath -notmatch '(?i)winws2?\.exe') { exit 11 }
+ if ('__ACTION__' -eq 'stop') {
+   if (-not (Get-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart' -ErrorAction SilentlyContinue)) {
+     New-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart' -PropertyType DWord -Value $props.Start -Force | Out-Null
+   }
+   $svc=Get-Service -Name 'zapret'
+   if ($svc.Status -ne 'Stopped') { Stop-Service -Name 'zapret' -ErrorAction Stop; $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20)) }
+   Set-Service -Name 'zapret' -StartupType Disabled
+ } else {
+   $saved=(Get-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart').ZapretManagerPreviousStart
+   if ($saved -eq 2) { Set-Service -Name 'zapret' -StartupType Automatic }
+   elseif ($saved -eq 3) { Set-Service -Name 'zapret' -StartupType Manual }
+   elseif ($saved -eq 4) { Set-Service -Name 'zapret' -StartupType Disabled }
+   else { exit 12 }
+   Remove-ItemProperty -LiteralPath $key -Name 'ZapretManagerPreviousStart'
+ }
+ exit 0
+} catch { exit 1 }"#;
+    let code=SCRIPT.replace("__ACTION__", if restore {"restore"} else {"stop"});
+    let utf16: Vec<u8> = code.encode_utf16().flat_map(|v| v.to_le_bytes()).collect();
+    let encoded=STANDARD.encode(utf16);
+    let launcher=format!("try {{ $p=Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 13 }}");
+    let result=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command", &launcher]).creation_flags(0x08000000).status().map_err(|e|format!("Не удалось запросить права: {e}"))?;

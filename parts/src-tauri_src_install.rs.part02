@@ -1,0 +1,33 @@
+        let dest = target.join(f.enclosed_name().ok_or("Небезопасный путь")?);
+        if f.is_dir() { fs::create_dir_all(&dest).map_err(|e| e.to_string())?; continue; }
+        if let Some(p) = dest.parent() { fs::create_dir_all(p).map_err(|e| e.to_string())?; }
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| format!("Не удалось распаковать: {e}"))?;
+        let written=io::copy(&mut (&mut f).take(expected_size + 1), &mut out).map_err(|e| format!("Ошибка распаковки: {e}"))?;
+        if written != expected_size { return Err("Размер файла в архиве не совпадает".into()); }
+    }
+    let entries: Vec<_> = fs::read_dir(target).map_err(|e| e.to_string())?.collect::<Result<_,_>>().map_err(|e| e.to_string())?;
+    let root = if target.join("service.bat").is_file() { target.to_owned() } else if entries.len() == 1 && entries[0].path().is_dir() { entries[0].path() } else { return Err("Неожиданная структура архива".into()); };
+    if !root.join("service.bat").is_file() || !has_winws(&root) || !root.join("lists").is_dir() { return Err("В архиве отсутствуют файлы Zapret".into()); }
+    Ok(root)
+}
+// A verified copy of this exact release already on disk: reuse it instead of piling up duplicate folders.
+fn existing_release(base: &Path, tag: &str, digest: &str) -> Option<Installed> {
+    let prefix = format!("{tag}-");
+    for entry in fs::read_dir(base).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&prefix) || name[prefix.len()..].parse::<u64>().is_err() { continue; }
+        let Ok(data) = fs::read(entry.path().join("release.zip")) else { continue };
+        if format!("{:x}", Sha256::digest(&data)) != digest { continue; }
+        let files = entry.path().join("files");
+        let Ok(items) = fs::read_dir(&files) else { continue };
+        let dirs: Vec<_> = items.flatten().filter(|x| x.path().is_dir()).collect();
+        let root = if files.join("service.bat").is_file() { files.clone() } else if dirs.len() == 1 { dirs[0].path() } else { continue };
+        if root.join("service.bat").is_file() && has_winws(&root) {
+            let _ = fs::write(entry.path().join("release.sha256"), digest);
+            return Some(Installed { tag: tag.to_owned(), folder: root.display().to_string(), reused: true });
+        }
+    }
+    None
+}
+struct Remote { tag: String, href: String, digest: String, size: Option<u64> }
+

@@ -1,0 +1,40 @@
+  let text=super::settings::data_path("pick-progress.txt").ok().and_then(|p|fs::read_to_string(p).ok()).unwrap_or_default();
+  if let Some(n)=text.trim().strip_prefix("ok|"){return Ok(n.to_string())}
+ }
+ if action=="auto_on"||action=="auto_off" {let mut s=super::settings::load();s.autostart=Some(action=="auto_on");let _=super::settings::save(&s);}
+ Ok("Готово".into())
+}
+/// (running, automatic) of our service, read without admin rights.
+#[cfg(windows)]
+fn service_state()->Result<(bool,bool),String>{
+ let script=r#"$s=Get-Service -Name ZapretManagerWinws -ErrorAction SilentlyContinue;$p=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ZapretManagerWinws' -ErrorAction SilentlyContinue;$a=[int][bool]($s -and $s.Status -eq 'Running');$b=[int][bool]($p -and $p.Start -eq 2);"$a$b""#;
+ let text=powershell(script,false)?;let b=text.as_bytes();
+ Ok((b.first()==Some(&b'1'),b.get(1)==Some(&b'1')))
+}
+/// Delete unpacked old versions (they live in an admin-only folder, so one UAC prompt).
+#[cfg(windows)]
+pub(crate) fn cleanup(shas:&[String])->Result<(),String>{
+ use base64::{engine::general_purpose::STANDARD,Engine as _};
+ let s=super::settings::load();let base=super::settings::install_base()?;
+ let custom=s.install.as_ref().map(|_|base.to_string_lossy().to_string());
+ let payload=serde_json::json!({"action":"cleanup","remove":shas,"base":custom});
+ let payload=STANDARD.encode(serde_json::to_vec(&payload).map_err(|e|e.to_string())?);
+ powershell(&include_str!("control.ps1").replace("__PAYLOAD__",&payload),true)?;
+ Ok(())
+}
+#[tauri::command]
+pub async fn strategy_action(action:String,name:Option<String>)->Result<String,String>{
+ if !["connect","autopick","disconnect","auto_on","auto_off","kill_foreign"].contains(&action.as_str()){return Err("Неизвестное действие".into())}
+ tauri::async_runtime::spawn_blocking(move||{
+  #[cfg(windows)] {run_action(&action,name)}
+  #[cfg(not(windows))] {let _=(action,name);Err("Доступно только в Windows".into())}
+ }).await.map_err(|e|e.to_string())?
+}
+/// "3/19|general (ALT2).bat" while auto-pick runs, "ok|name" when it found one.
+#[tauri::command]
+pub async fn pick_progress()->Result<String,String>{tauri::async_runtime::spawn_blocking(||->Result<String,String>{
+ Ok(super::settings::data_path("pick-progress.txt").ok().and_then(|p|fs::read_to_string(p).ok()).unwrap_or_default())
+}).await.map_err(|e|e.to_string())?}
+
+// Any HTTP answer means the site is reachable; only a failed connection (DPI cut it) counts as blocked.
+fn reachable(agent:&ureq::Agent,url:&str)->bool{

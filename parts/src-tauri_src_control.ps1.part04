@@ -1,0 +1,31 @@
+    [IO.File]::WriteAllText((Join-Path $folder 'lists\list-general-user.txt'), $userText + "`r`n")
+    # Sites the user never wants touched.
+    $ex = @($p.exclude | Where-Object { $_ -match '^[a-z0-9-]+(\.[a-z0-9-]+)+$' })
+    $exText = if ($ex.Count) { ($ex -join "`r`n") } else { 'domain.example.abc' }
+    [IO.File]::WriteAllText((Join-Path $folder 'lists\list-exclude-user.txt'), $exText + "`r`n")
+    # IP list: the user's downloaded copy, or the release's own file (kept aside the first time).
+    $ipFile = Join-Path $folder 'lists\ipset-all.txt'; $ipStock = Join-Path $folder 'lists\ipset-all.stock.txt'
+    if ((Test-Path $ipFile) -and -not (Test-Path $ipStock)) { Copy-Item -LiteralPath $ipFile -Destination $ipStock }
+    if ($p.ipset) {
+      $ipText = [IO.File]::ReadAllText([string]$p.ipset)
+      if ($ipText.Length -gt 6000000 -or $ipText -notmatch '^[0-9a-fA-F:./\s]+$') { exit 13 }
+      [IO.File]::WriteAllText($ipFile, $ipText)
+    } elseif (Test-Path $ipStock) { Copy-Item -LiteralPath $ipStock -Destination $ipFile -Force }
+    $binary='"'+$exe+'" '+$p.args
+    # Same as the official service.bat: fooling=ts strategies need TCP timestamps.
+    try { $g = (netsh interface tcp show global) -join "`n"; if ($g -notmatch '(?im)1323[^:\r\n]*:\s*enabled') { netsh interface tcp set global timestamps=enabled | Out-Null } } catch {}
+    if ($p.action -eq 'autopick') {
+      # Try strategies one by one and keep the first that opens YouTube (site + video servers) and Discord.
+      function Test-Site([string]$u) {
+        $ErrorActionPreference = 'Continue'
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        try {
+          if (Test-Path $curl) { $c = & $curl -s -o NUL -m 7 --connect-timeout 5 --ssl-no-revoke -w '%{http_code}' $u; return ([string]$c -match '^[1-5][0-9][0-9]$') }
+          $r = [Net.WebRequest]::Create($u); $r.Timeout = 7000; $r.GetResponse().Close(); return $true
+        } catch { return ($null -ne $_.Exception.Response -or ($_.Exception.InnerException -and $null -ne $_.Exception.InnerException.Response)) }
+      }
+      $targets = @('https://www.youtube.com/generate_204','https://redirector.googlevideo.com/report_mapping','https://discord.com/api/v9/gateway')
+      $oldPath = $null; $oldMode = 3; $wasRunning = $false
+      if ($existing) { $oldPath = $props.ImagePath; $oldMode = [int]$props.Start; $wasRunning = ((Get-Service -Name $serviceName).Status -eq 'Running') }
+      $mode = if ($null -ne $p.auto) { if ($p.auto) {2} else {3} } elseif ($oldMode -eq 2) {2} else {3}
+      if (-not $existing) {

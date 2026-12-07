@@ -1,0 +1,28 @@
+  let (zip,tag,data)=load_archive()?;let hash=official_hash(&zip,&tag,&data)?;let (root,names)=archive_scripts(&data)?;
+  let s=super::settings::load();domains=super::settings::clean_domains(&s.domains)?;let exclude=super::settings::clean_domains(&s.exclude)?;
+  let base=super::settings::install_base()?;let dest=base.join(&hash).join(&root);
+  // Default base is handled inside the script; only a custom folder is passed (and re-validated there).
+  let custom=s.install.as_ref().map(|_|base.to_string_lossy().to_string());
+  let ipset=super::settings::ipset_file().ok().filter(|p|p.is_file()).map(|p|p.to_string_lossy().to_string());
+  extra=super::settings::extra_key(&s);
+  if action=="connect" {
+   let name=name.ok_or("Выбери стратегию")?;if !names.contains(&name){return Err("Стратегия не найдена".into())}
+   let args=strategy_arguments(&data,&root,&name,&dest)?;
+   payload=serde_json::json!({"action":action,"source":zip.to_string_lossy(),"sha":hash,"root":root,"strategy":name,"args":args,"base":custom,"domains":domains,"exclude":exclude,"ipset":ipset,"auto":s.autostart});
+  } else {
+   // Plain general first, then the ALT variants. The list is too long for a command line, so it goes
+   // through a file whose SHA-256 the elevated script checks before using it.
+   let mut order=names.clone();order.sort_by_key(|n|n.contains('('));
+   let list:Vec<serde_json::Value>=order.iter().filter_map(|n|strategy_arguments(&data,&root,n,&dest).ok().map(|a|serde_json::json!({"name":n,"args":a}))).collect();
+   if list.is_empty(){return Err("Нет подходящих стратегий".into())}
+   let body=serde_json::to_vec(&serde_json::json!({"items":list})).map_err(|e|e.to_string())?;
+   let list_file=super::settings::data_path("pick-list.json")?;fs::write(&list_file,&body).map_err(|e|e.to_string())?;
+   let progress=super::settings::data_path("pick-progress.txt")?;let _=fs::write(&progress,"");
+   payload=serde_json::json!({"action":action,"source":zip.to_string_lossy(),"sha":hash,"root":root,"strategy":"","args":"","list":list_file.to_string_lossy(),"listsha":format!("{:x}",Sha256::digest(&body)),"progress":progress.to_string_lossy(),"base":custom,"domains":domains,"exclude":exclude,"ipset":ipset,"auto":s.autostart});
+  }
+ }
+ let payload=STANDARD.encode(serde_json::to_vec(&payload).map_err(|e|e.to_string())?);
+ let script=include_str!("control.ps1").replace("__PAYLOAD__",&payload);
+ powershell(&script,true)?;
+ if action=="connect"||action=="autopick" {super::settings::mark_applied(&domains,&extra);}
+ if action=="autopick" {

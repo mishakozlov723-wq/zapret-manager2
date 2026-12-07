@@ -1,0 +1,38 @@
+      if (s == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+      try { if (!ChangeServiceConfig(s, 0xffffffff, start, 0xffffffff, path, null, IntPtr.Zero, null, null, null, null)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
+      finally { CloseServiceHandle(s); }
+    } finally { CloseServiceHandle(m); }
+  }
+}
+'@
+    $old = Get-CimInstance Win32_Service -Filter "Name='zapret'"
+    if ($old) { $oldProps=Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\zapret'; if ($old.State -ne 'Stopped' -or $oldProps.Start -eq 2) {exit 10} }
+    $ourPid = if ($existing) { [int]$existing.ProcessId } else { 0 }
+    $other = @(Get-CimInstance Win32_Process -Filter $winwsFilter | Where-Object { $_.ProcessId -ne $ourPid })
+    if ($other.Count -gt 0) { exit 11 }
+    if ($p.sha -notmatch '^[a-f0-9]{64}$' -or $p.root -notmatch '^[a-zA-Z0-9._-]+$' -or $p.root -in @('.','..')) { exit 13 }
+    $cands = @()
+    if ($p.action -eq 'autopick') {
+      # Strategy list from the manager: used only if it is exactly the file the manager wrote (SHA-256 from the payload).
+      if ([string]$p.listsha -notmatch '^[a-f0-9]{64}$') { exit 13 }
+      $raw = [IO.File]::ReadAllBytes([string]$p.list)
+      $lh = [Security.Cryptography.SHA256]::Create()
+      try { $got = ([BitConverter]::ToString($lh.ComputeHash($raw))).Replace('-','').ToLowerInvariant() } finally { $lh.Dispose() }
+      if ($got -ne $p.listsha) { exit 13 }
+      $cands = @(([Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json).items)
+      if ($cands.Count -eq 0) { exit 13 }
+    }
+    New-Item -ItemType Directory -Force -Path $base | Out-Null
+    if ($base -ne $defaultBase) {
+      # The service runs as SYSTEM: a user-writable folder would let any program swap winws.exe. Lock it like Program Files.
+      & icacls.exe $base /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /T /C /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { exit 13 }
+      & icacls.exe $base /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    }
+    $version = Join-Path $base $p.sha
+    $ready = Join-Path $version '.ready'
+    $copy = Join-Path $version $p.root
+    $whole = (Test-Path $ready) -and [bool](Get-Winws $copy) -and (Test-Path (Join-Path $copy 'service.bat'))
+    if ((Test-Path $version) -and -not $whole) {
+      # Broken copy: unpacking was interrupted or an antivirus removed winws. Unpack it again from scratch.
+      $img = if ($existing) { [string]$props.ImagePath } else { '' }

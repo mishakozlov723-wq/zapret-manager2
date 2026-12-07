@@ -1,0 +1,36 @@
+ match agent.get(url).set("User-Agent","Mozilla/5.0").call(){Ok(_)=>true,Err(ureq::Error::Status(_,_))=>true,Err(_)=>false}
+}
+/// Quiet background check while connected: do YouTube (site and video servers) and Discord still open?
+#[tauri::command]
+pub async fn check_access()->Result<serde_json::Value,String>{tauri::async_runtime::spawn_blocking(||->Result<serde_json::Value,String>{
+ let agent=super::https_agent(Duration::from_secs(8))?;
+ let yt=reachable(&agent,"https://www.youtube.com/generate_204")&&reachable(&agent,"https://redirector.googlevideo.com/report_mapping");
+ let dc=reachable(&agent,"https://discord.com/api/v9/gateway");
+ Ok(serde_json::json!({"youtube":yt,"discord":dc}))
+}).await.map_err(|e|e.to_string())?}
+
+#[tauri::command]
+pub async fn strategy_status()->Result<serde_json::Value,String>{tauri::async_runtime::spawn_blocking(||{
+ #[cfg(windows)] {
+ let script=r#"$s=Get-CimInstance Win32_Service -Filter "Name='ZapretManagerWinws'";if(!$s){'{"present":false}';exit};$p=Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\ZapretManagerWinws' -ErrorAction SilentlyContinue;@{present=$true;running=($s.State -eq 'Running');automatic=($p.Start -eq 2);strategy=$p.ZapretManagerStrategy;owned=($p.ZapretManagerOwner -eq 'RetockerZapretManager')}|ConvertTo-Json -Compress"#;
+ let text=powershell(script,false)?;serde_json::from_str(&text).map_err(|e|format!("Не удалось прочитать состояние службы: {e}"))
+ }
+ #[cfg(not(windows))] {Err("Доступно только в Windows".into())}
+ }).await.map_err(|e|e.to_string())?}
+
+// DNS that returns nothing or a local/private address for a public site means the provider tampers with it;
+// no winws strategy can fix that, so the UI must say so instead of letting the user cycle strategies.
+fn classify_dns(result:std::io::Result<Vec<std::net::IpAddr>>)->&'static str{
+ match result {
+  Err(_)=>"blocked",
+  Ok(v) if v.is_empty()=>"blocked",
+  Ok(v) if v.iter().all(|ip|match ip{std::net::IpAddr::V4(a)=>a.is_loopback()||a.is_private()||a.is_unspecified()||a.is_link_local(),std::net::IpAddr::V6(a)=>a.is_loopback()||a.is_unspecified()})=>"spoofed",
+  Ok(_)=>"ok",
+ }
+}
+#[cfg_attr(not(windows),allow(dead_code))]
+fn dns_state(host:&str)->&'static str{use std::net::ToSocketAddrs;classify_dns((host,443).to_socket_addrs().map(|a|a.map(|s|s.ip()).collect()))}
+
+/// One read-only snapshot for the whole UI: old service, manager service, stray winws, conflicting apps,
+/// downloaded version and DNS health. Nothing is changed.
+#[tauri::command]

@@ -1,0 +1,17 @@
+    # Delete unpacked old versions chosen by the user. Never the folder the service runs from.
+    $inUse = if ($existing) { [string]$props.ImagePath } else { '' }
+    foreach ($sha in @($p.remove)) {
+      if ([string]$sha -notmatch '^[a-f0-9]{64}$') { exit 13 }
+      if ($inUse -and $inUse.IndexOf('\' + $sha + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+      $dir = Join-Path $base $sha
+      if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    }
+  } elseif (-not $existing) {exit 15}
+  elseif ($p.action -eq 'disconnect') {
+    Set-Service -Name $serviceName -StartupType Manual
+    if ((Get-Service -Name $serviceName).Status -ne 'Stopped') {Stop-Service -Name $serviceName; (Get-Service -Name $serviceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20))}
+  } elseif ($p.action -eq 'auto_on') {Set-Service -Name $serviceName -StartupType Automatic}
+  elseif ($p.action -eq 'auto_off') {Set-Service -Name $serviceName -StartupType Manual}
+  else {exit 1}
+  exit 0
+} catch { [Console]::Error.WriteLine($_.Exception.ToString()); exit 1 }

@@ -34,10 +34,12 @@ async fn detect() -> Result<Detection, String> {
             let s = Command::new("sc.exe").args(["query", "zapret"]).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
             let text = String::from_utf8_lossy(&s.stdout);
             let service = if !s.status.success() && text.contains("1060") { "Не найдена" } else if !s.status.success() { return Err("Не удалось проверить службу zapret".into()); } else if text.contains("RUNNING") { "Запущена" } else if text.contains("STOPPED") { "Остановлена" } else { "Обнаружена" };
-            let p = Command::new("tasklist.exe").args(["/FI", "IMAGENAME eq winws.exe", "/FO", "CSV", "/NH"]).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
+            // winws.exe (Zapret 1.x) and winws2.exe (Zapret 2.x).
+            let p = Command::new("tasklist.exe").args(["/FI", "IMAGENAME eq winws*", "/FO", "CSV", "/NH"]).creation_flags(NO_WINDOW).output().map_err(|e| e.to_string())?;
             if !p.status.success() { return Err("Не удалось проверить процессы Windows".into()); }
-            let process = if String::from_utf8_lossy(&p.stdout).to_lowercase().contains("winws.exe") { "Найден" } else { "Не найден" };
-            Ok(Detection {service: service.into(), process: process.into(), detail: "Проверены служба zapret и процесс winws.exe. Другие сборки могут не обнаруживаться.".into()})
+            let list = String::from_utf8_lossy(&p.stdout).to_lowercase();
+            let process = if list.contains("winws.exe") || list.contains("winws2.exe") { "Найден" } else { "Не найден" };
+            Ok(Detection {service: service.into(), process: process.into(), detail: "Проверены служба zapret и процессы winws.exe / winws2.exe. Другие сборки могут не обнаруживаться.".into()})
         }
         #[cfg(not(target_os = "windows"))]
         { Err("Проверка доступна только в Windows".into()) }

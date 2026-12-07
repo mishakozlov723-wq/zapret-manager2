@@ -1,0 +1,19 @@
+        assert_eq!(checked_domain("twitch.tv").unwrap(), "https://twitch.tv/");
+        for value in ["", "localhost", "example.com/path", "a@b.com", "example.com:443", "evil.com?x", "site.com#x"] { assert!(checked_domain(value).is_err(), "{value}"); }
+    }
+    fn mock_status(code: u16) -> Check {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {let (mut socket, _) = listener.accept().unwrap();let mut buf=[0;2048];let _ = socket.read(&mut buf);write!(socket, "HTTP/1.1 {code} test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();});
+        let check = request_site(&format!("http://{addr}/"));thread.join().unwrap();check
+    }
+    #[test] fn reports_http_results() { assert_eq!(mock_status(200).status, "Ответ получен");assert_eq!(mock_status(503).status, "Сайт ответил с ошибкой"); }
+    // Exercise real HTTPS with the same production agent. The existing mock test only covered HTTP.
+    #[test] fn real_https_backend_is_usable() {
+        let result = request_site("https://api.github.com/");
+        assert_ne!(result.status, "Нет ответа", "HTTPS connection failed: {}", result.detail);
+        assert_ne!(result.status, "Ошибка HTTPS", "TLS initialization failed: {}", result.detail);
+    }
+}
+mod window_chrome;
+fn main() { tauri::Builder::default().setup(|app| window_chrome::setup(app)).invoke_handler(tauri::generate_handler![detect, latest_release, check_site, install::install_release, install::disable_old_service, install::restore_old_service, update::app_version, update::check_app_update, update::app_update_progress, update::download_app_update, update::launch_app_update, control::strategies, control::strategy_action, control::strategy_status, control::overview, settings::get_settings, settings::set_folder, settings::browse, settings::make_folder, settings::save_domains, settings::save_exclude, settings::set_game, settings::update_ipset, settings::clear_ipset, control::pick_progress, control::check_access, versions::list_versions, versions::delete_versions]).run(tauri::generate_context!()).expect("failed to run app"); }

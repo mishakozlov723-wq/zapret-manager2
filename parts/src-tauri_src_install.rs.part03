@@ -1,0 +1,23 @@
+fn remote_from_api(agent: &ureq::Agent) -> Result<Remote, NetError> {
+    let json = super::net::get_json(agent, "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest")?;
+    let tag = json["tag_name"].as_str().ok_or("Нет версии релиза")?;
+    if !safe_tag(tag) { return Err("Некорректный номер версии".into()); }
+    let asset = json["assets"].as_array().ok_or("В релизе нет файлов")?.iter().find(|a| a["name"].as_str().map_or(false, |n| n.starts_with("zapret-discord-youtube-") && n.ends_with(".zip")) && a["state"].as_str() == Some("uploaded")).ok_or("В релизе нет официального ZIP")?;
+    let href = asset["browser_download_url"].as_str().ok_or("Нет ссылки на архив")?;
+    if !valid_asset_url(href, tag) || href.rsplit('/').next() != asset["name"].as_str() { return Err("Неожиданный адрес архива".into()); }
+    let digest = asset["digest"].as_str().and_then(|s| s.strip_prefix("sha256:")).ok_or("В релизе нет контрольной суммы SHA-256")?;
+    if digest.len()!=64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { return Err("Неверная контрольная сумма".into()); }
+    let size=asset["size"].as_u64().ok_or("Неизвестный размер архива")?;
+    if size == 0 || size > MAX_ZIP { return Err("Недопустимый размер архива".into()); }
+    Ok(Remote { tag: tag.to_owned(), href: href.to_owned(), digest: digest.to_ascii_lowercase(), size: Some(size) })
+}
+
+// Normal GitHub pages and file links, not the API: no 60-requests-per-hour limit.
+fn remote_from_web(agent: &ureq::Agent) -> Result<Remote, NetError> {
+    let latest = super::net::final_url(agent, "https://github.com/Flowseal/zapret-discord-youtube/releases/latest")?;
+    let tag = super::net::tag_from_url(&latest).ok_or("Не удалось узнать последнюю версию Zapret")?;
+    if !safe_tag(&tag) { return Err("Некорректный номер версии".into()); }
+    let name = format!("zapret-discord-youtube-{tag}.zip");
+    let href = format!("https://github.com/Flowseal/zapret-discord-youtube/releases/download/{tag}/{name}");
+    if !valid_asset_url(&href, &tag) { return Err("Неожиданный адрес архива".into()); }
+    let html = super::net::get_text(agent, &format!("https://github.com/Flowseal/zapret-discord-youtube/releases/expanded_assets/{tag}"))?;

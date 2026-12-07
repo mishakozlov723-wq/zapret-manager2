@@ -1,0 +1,27 @@
+use serde::Serialize;
+use sha2::{Digest,Sha256};
+use std::{fs,io::{Read,Cursor},path::{Path,PathBuf},time::Duration};
+
+#[derive(Serialize)]
+pub struct StrategyList { version:String, strategies:Vec<String> }
+fn versions_path()->Result<PathBuf,String> {super::settings::downloads_dir()}
+pub(crate) fn latest_archive(base:&Path)->Result<(PathBuf,String),String> {
+ let mut found=Vec::new();
+ for entry in fs::read_dir(base).map_err(|_|"Сначала скачай свежий Zapret на главной странице".to_string())? {
+  let e=entry.map_err(|e|e.to_string())?; if !e.file_type().map_err(|e|e.to_string())?.is_dir(){continue}
+  let n=e.file_name().to_string_lossy().to_string();let Some((tag,time))=n.rsplit_once('-') else {continue};
+  if tag.is_empty()||!tag.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){continue}
+  if let Ok(t)=time.parse::<u64>() {let p=e.path().join("release.zip");if p.is_file(){found.push((t,p,tag.to_string()));}}
+ }
+ found.sort_by_key(|x|x.0);let (_,path,tag)=found.pop().ok_or("Сначала скачай свежий Zapret на главной странице")?;Ok((path,tag))
+}
+fn archive_scripts(data:&[u8])->Result<(String,Vec<String>),String>{
+ let mut z=zip::ZipArchive::new(Cursor::new(data)).map_err(|_|"Не удалось прочитать архив")?;
+ if z.len()>5000{return Err("Слишком много файлов в архиве".into())}
+ let mut top=String::new();let mut names=Vec::new();let mut total=0u64;
+ for i in 0..z.len(){let f=z.by_index(i).map_err(|e|e.to_string())?;let name=f.name();
+  if name.contains('\\')||name.contains(':')||name.starts_with('/')||name.split('/').filter(|x|!x.is_empty()).any(|x|x=="."||x==".."||x.ends_with('.')||x.ends_with(' '))||f.enclosed_name().is_none()||f.unix_mode().map_or(false,|m|m&0o170000==0o120000){return Err("Небезопасный архив".into())}
+  total=total.checked_add(f.size()).ok_or("Архив слишком велик")?;if total>200*1024*1024{return Err("Архив слишком велик".into())}
+  let mut parts=name.split('/');let first=parts.next().unwrap_or("");if first.is_empty(){return Err("Неверная структура архива".into())}if top.is_empty(){top=first.into()}else if top!=first{return Err("Неожиданная структура архива".into())}
+  if let (Some(file),None)=(parts.next(),parts.next()){if file.to_lowercase().starts_with("general")&&file.to_lowercase().ends_with(".bat")&& !file.contains(['\r','\n','\"']){names.push(file.to_string());}}
+ }

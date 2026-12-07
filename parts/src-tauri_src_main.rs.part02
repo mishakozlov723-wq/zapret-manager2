@@ -1,0 +1,44 @@
+        #[cfg(not(target_os = "windows"))]
+        { Err("Проверка доступна только в Windows".into()) }
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn latest_release() -> Result<Release, net::NetError> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<Release, net::NetError> {
+        let agent = https_agent(Duration::from_secs(15))?;
+        let latest = net::final_url(&agent, "https://github.com/Flowseal/zapret-discord-youtube/releases/latest")?;
+        let tag = net::tag_from_url(&latest).ok_or("Нет номера версии")?;
+        Ok(Release { tag, url: "https://github.com/Flowseal/zapret-discord-youtube/releases/latest".into() })
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn checked_domain(input: &str) -> Result<String, String> {
+    let url = url::Url::parse(&format!("https://{input}/")).map_err(|_| "Некорректный домен".to_string())?;
+    let host = url.host_str().ok_or("Нет домена")?;
+    if input.is_empty() || input.len() > 253 || input != host || !host.contains('.') || host.ends_with('.') || url.port().is_some() || !url.username().is_empty() || url.password().is_some() || url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err("Укажи только домен сайта".into());
+    }
+    Ok(format!("https://{host}/"))
+}
+fn request_site(target: &str) -> Check {
+    let agent = match https_agent(Duration::from_secs(10)) { Ok(agent) => agent, Err(err) => return Check { status: "Ошибка HTTPS".into(), detail: err } };
+    let (status, detail) = match agent.get(target).set("User-Agent", "Mozilla/5.0").call() {
+        Ok(r) => ("Ответ получен".to_string(), format!("HTTP {}", r.status())),
+        Err(ureq::Error::Status(code, _)) => ("Сайт ответил с ошибкой".to_string(), format!("HTTP {code}")),
+        Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Dns => ("Нет ответа".to_string(), "DNS не нашёл адрес сайта".to_string()),
+        Err(_) => ("Нет ответа".to_string(), "Соединение не удалось".to_string()),
+    };
+    Check {status, detail}
+}
+#[tauri::command]
+async fn check_site(domain: String) -> Result<Check, String> {
+    let target = checked_domain(&domain)?;
+    tauri::async_runtime::spawn_blocking(move || request_site(&target)).await.map_err(|e| e.to_string())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    #[test] fn validate_domains() {

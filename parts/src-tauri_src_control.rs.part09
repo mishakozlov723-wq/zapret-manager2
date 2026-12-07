@@ -1,0 +1,56 @@
+pub async fn overview()->Result<serde_json::Value,String>{tauri::async_runtime::spawn_blocking(||{
+ #[cfg(windows)] {
+  let text=powershell(include_str!("overview.ps1"),false)?;
+  let mut value:serde_json::Value=serde_json::from_str(&text).map_err(|e|format!("Не удалось прочитать состояние: {e}"))?;
+  let obj=value.as_object_mut().ok_or("Неверный ответ проверки")?;
+  obj.insert("downloaded".into(),match versions_path().and_then(|p|latest_archive(&p)){Ok((_,tag))=>tag.into(),Err(_)=>serde_json::Value::Null});
+  obj.insert("autostart".into(),match super::settings::load().autostart{Some(v)=>v.into(),None=>serde_json::Value::Null});
+  obj.insert("dns".into(),serde_json::json!({"youtube":dns_state("www.youtube.com"),"discord":dns_state("discord.com")}));
+  Ok(value)
+ }
+ #[cfg(not(windows))] {Err("Доступно только в Windows".into())}
+}).await.map_err(|e|e.to_string())?}
+
+#[cfg(test)] mod dns_tests {
+ use super::classify_dns;use std::net::IpAddr;
+ fn ips(v:&[&str])->std::io::Result<Vec<IpAddr>>{Ok(v.iter().map(|s|s.parse().unwrap()).collect())}
+ #[test] fn detects_tampered_dns(){
+  assert_eq!(classify_dns(Err(std::io::Error::new(std::io::ErrorKind::NotFound,"nx"))),"blocked");
+  assert_eq!(classify_dns(ips(&[])),"blocked");
+  assert_eq!(classify_dns(ips(&["127.0.0.1"])),"spoofed");
+  assert_eq!(classify_dns(ips(&["10.10.34.35","0.0.0.0"])),"spoofed");
+  assert_eq!(classify_dns(ips(&["142.250.74.110"])),"ok");
+  assert_eq!(classify_dns(ips(&["127.0.0.1","142.250.74.110"])),"ok");
+ }
+}
+#[cfg(test)] mod script_tests {
+ use super::command_from_script;
+ // Shortened copy of general.bat from Zapret 2.0.0: empty lines inside the command, Lua and YouTube WS variables.
+ const V2:&str=r#"@echo off
+cd /d "%~dp0"
+call service.bat load_youtube_ws
+set "BIN=%~dp0bin\"
+set "LISTS=%~dp0lists\"
+set "LUA=%~dp0lua\"
+cd /d %BIN%
+
+start "zapret: %~n0" /min "%BIN%winws2.exe" --wf-tcp-out=80,443,%GameFilterTCP% --wf-udp-out=443,%GameFilterUDP% %YoutubeWSOptions% ^
+
+--lua-init=@"%LUA%blobs.lua" ^
+--lua-init=@"%LUA%zapret-lib.lua" ^
+
+--template=h ^
+--hostlist-exclude="%LISTS%list-exclude.txt" --hostlist-exclude="%LISTS%list-exclude-user.txt" ^
+--new ^
+
+%YoutubeWSProfile% ^
+--name="Domain Quic" ^
+--filter-udp=443 ^
+--hostlist="%LISTS%list-general.txt"         --hostlist="%LISTS%list-general-user.txt" ^
+--lua-desync=fake:blob=quic_google:repeats=6 ^
+--new ^
+
+--name="GameFilter UDP" ^
+--filter-udp=%GameFilterUDP% ^
+--lua-desync=fake:blob=ACTIVE_GAME:repeats=12:payload=all
+"#;

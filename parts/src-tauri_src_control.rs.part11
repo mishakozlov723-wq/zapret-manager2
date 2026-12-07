@@ -1,0 +1,15 @@
+  let exists=powershell("if (Get-Service -Name ZapretManagerWinws -ErrorAction SilentlyContinue) {exit 1} else {exit 0}",false);assert!(exists.is_ok(),"test requires no pre-existing manager service");
+  struct Guard;impl Drop for Guard{fn drop(&mut self){let _=powershell("Stop-Service -Name ZapretManagerWinws -ErrorAction SilentlyContinue; sc.exe delete ZapretManagerWinws | Out-Null; exit 0",false);}}
+  let _guard=Guard;
+  let path=PathBuf::from(std::env::var("ZAPRET_TEST_ZIP").unwrap());let data=fs::read(&path).unwrap();let hash=format!("{:x}",Sha256::digest(&data));
+  let (root,names)=archive_scripts(&data).unwrap();let name=names.iter().find(|s|s.as_str()=="general.bat").unwrap();let dest=PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join("Zapret Manager").join("versions").join(&hash).join(&root);let args=strategy_arguments(&data,&root,name,&dest).unwrap();
+  invoke(serde_json::json!({"action":"connect","source":path,"sha":hash,"root":root,"strategy":name,"args":args})).expect("real service connect");
+  let status=powershell("$s=Get-CimInstance Win32_Service -Filter \"Name='ZapretManagerWinws'\"; $s | Select-Object State,StartMode,ExitCode,ServiceSpecificExitCode,ProcessId,PathName | ConvertTo-Json -Compress",false).unwrap(); eprintln!("Service details: {}",status);
+  powershell("$s=Get-CimInstance Win32_Service -Filter \"Name='ZapretManagerWinws'\"; $p=Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\ZapretManagerWinws'; if ($s.State -ne 'Running' -or $p.Start -ne 3) { exit 1 }",false).expect("running manual service");
+  invoke(serde_json::json!({"action":"auto_on"})).expect("enable autostart");
+  powershell("$s=Get-CimInstance Win32_Service -Filter \"Name='ZapretManagerWinws'\"; $p=Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\ZapretManagerWinws'; if ($p.Start -ne 2) {exit 1}",false).expect("autostart is automatic");
+  let alt=names.iter().find(|s|s.as_str()=="general (ALT).bat").unwrap();let alt_args=strategy_arguments(&data,&root,alt,&dest).unwrap();
+  invoke(serde_json::json!({"action":"connect","source":path,"sha":hash,"root":root,"strategy":alt,"args":alt_args})).expect("switch strategy");
+  powershell("$p=Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\ZapretManagerWinws'; if ($p.Start -ne 2 -or $p.ZapretManagerStrategy -ne 'general (ALT).bat') {exit 1}",false).expect("switch preserved autostart");
+  invoke(serde_json::json!({"action":"auto_off"})).expect("disable autostart");
+  invoke(serde_json::json!({"action":"disconnect"})).expect("disconnect");
